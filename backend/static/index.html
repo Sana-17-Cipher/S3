@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScreenPilot</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: auto; padding: 16px; max-width: 640px; background: #0b0b0f; color: #eee; }
+  h1 { font-size: 20px; }
+  #badge { display: inline-block; padding: 4px 10px; border-radius: 12px; font-size: 13px; background: #444; }
+  #badge.on { background: #1b7f3b; }
+  #badge.off { background: #8a1f1f; }
+  textarea, select, button { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 10px; font-size: 16px; border-radius: 8px; border: 1px solid #333; background: #16161d; color: #eee; }
+  button { background: #3b6cff; border: none; font-weight: 600; }
+  button:disabled { opacity: 0.5; }
+  #log { margin-top: 12px; background: #000; border-radius: 8px; padding: 10px; min-height: 120px; font-family: monospace; font-size: 13px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <h1>ScreenPilot</h1>
+  <span id="badge" class="off">Laptop offline</span>
+
+  <select id="project">
+    <option value="sandbox">sandbox</option>
+  </select>
+  <textarea id="prompt" rows="3" placeholder="What should the agent do?"></textarea>
+  <button id="send" onclick="sendTask()">Send task</button>
+
+  <div id="log"></div>
+
+<script>
+  const DEVICE_ID = "dev1";
+  let ws = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function log(text) {
+    const box = $("log");
+    box.textContent += text + "\n";
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setBadge(online) {
+    const b = $("badge");
+    b.textContent = online ? "Laptop online" : "Laptop offline";
+    b.className = online ? "on" : "off";
+  }
+
+  function connect() {
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(scheme + "://" + location.host + "/ws/phone/" + DEVICE_ID);
+    ws.onopen = function () { log("[connected to server]"); };
+    ws.onclose = function () {
+      setBadge(false);
+      $("send").disabled = false;
+      log("[disconnected, retrying...]");
+      setTimeout(connect, 3000);
+    };
+    ws.onmessage = function (e) { handle(JSON.parse(e.data)); };
+  }
+
+  function handle(m) {
+    if (m.type === "device.status") {
+      setBadge(m.online);
+    } else if (m.type === "task.status") {
+      log("Status: " + m.status);
+    } else if (m.type === "task.event") {
+      log((m.kind === "tool" ? "[tool] " : "[agent] ") + m.text);
+    } else if (m.type === "task.finished") {
+      let line = "Finished: " + m.status;
+      if (m.error) line += " (" + m.error + ")";
+      if (m.seconds !== undefined) line += " | " + m.seconds + "s | " + m.tokens + " tokens | cost " + m.cost;
+      log(line);
+      $("send").disabled = false;
+    } else if (m.type === "error") {
+      log("Error: " + m.message);
+      $("send").disabled = false;
+    }
+  }
+
+  function sendTask() {
+    const prompt = $("prompt").value.trim();
+    if (!prompt) return;
+    if (!ws || ws.readyState !== 1) { log("Not connected yet"); return; }
+    ws.send(JSON.stringify({
+      type: "task.start",
+      task_id: "t" + Date.now(),
+      project: $("project").value,
+      prompt: prompt
+    }));
+    log("\n> " + prompt);
+    $("send").disabled = true;
+  }
+
+  connect();
+</script>
+</body>
+</html>

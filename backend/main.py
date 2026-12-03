@@ -1,4 +1,6 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from pathlib import Path
+from fastapi.responses import FileResponse
 
 app = FastAPI(title="ScreenPilot Backend")
 
@@ -29,6 +31,11 @@ async def send_to_phones(room: dict, message: dict):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/")
+def home():
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 @app.websocket("/ws/laptop/{device_id}")
