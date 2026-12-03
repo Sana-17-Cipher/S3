@@ -1,0 +1,261 @@
+# ScreenPilot: Development Notes
+
+Running log of what was built, the exact commands used, the results, and the problems met.
+Use this as raw material for the project report.
+
+## Environment
+
+| Item | Value |
+|---|---|
+| OS | Windows, PowerShell, VS Code |
+| Python | 3.10.11 |
+| Git | 2.50.1.windows.1 |
+| OpenCode | 1.18.29 (default model: big-pickle, free) |
+| Repo folder | `C:\Ammu\Projects\s3` |
+| GitHub | https://github.com/Sana-17-Cipher/S3 (branch `main`) |
+
+Repo layout:
+
+```
+s3/
+  backend/        FastAPI relay (phone <-> laptop)
+  laptop-agent/   Python service that runs OpenCode on the laptop
+  web/            phone/web UI (later)
+  ml/             benchmark + ML model (later)
+  docs/           notes and design
+```
+
+---
+
+## Task 1: Repository and folders
+
+```powershell
+cd C:\Ammu\Projects\s3
+git init
+git add .
+git commit -m "folders created"
+```
+
+**Problem:** `git commit` said "nothing to commit".
+**Cause:** Git does not track empty folders.
+**Fix:** add an empty placeholder file in each folder.
+
+```powershell
+ni backend\.gitkeep, docs\.gitkeep, laptop-agent\.gitkeep, ml\.gitkeep, web\.gitkeep
+git add .
+git commit -m "folders created"
+```
+
+`.gitignore` (repo root) keeps generated files out of Git:
+
+```
+.venv/
+__pycache__/
+*.pyc
+.env
+```
+
+---
+
+## Task 2: Running OpenCode by hand (headless)
+
+**Goal:** prove an AI coding agent can be driven from the command line, without its UI.
+
+```powershell
+mkdir C:\sandbox\test1
+cd C:\sandbox\test1
+opencode run --help
+opencode run "create a file hello.py that prints hello"
+python hello.py
+opencode run --format json "create a file bye.py that prints bye"
+```
+
+**Result:** `hello.py` was created and printed `hello`.
+
+**Useful options found in `opencode run --help`:**
+
+| Option | Purpose | Used for |
+|---|---|---|
+| `--format json` | one raw JSON event per line | live streaming to the phone |
+| `-m provider/model` | choose the model | model recommendation / benchmarks |
+| `-s <id>` / `--continue` | continue an earlier session | "continue session" from phone |
+| `--dir` | working directory | restricting agents to project folders |
+| `--auto` | auto-approve permissions (dangerous) | deliberately NOT used; approval gate will replace it |
+
+**JSON event types observed:**
+
+| Event `type` | Meaning | Key fields |
+|---|---|---|
+| `step_start` | agent begins a step | `sessionID` |
+| `tool_use` | agent used a tool (e.g. write a file) | `part.tool`, `part.state.title`, `part.state.status` |
+| `text` | agent's message | `part.text` |
+| `step_finish` | step done | `part.tokens.total`, `part.cost` |
+
+**Key finding:** every run reports tokens, cost and timestamps. These are the raw metrics needed for the benchmark and ML module, with no extra measuring needed.
+
+---
+
+## Task 3: Spike script (`laptop-agent/spike.py`)
+
+**Goal:** prove Python can start OpenCode, read its output live, and measure the run.
+
+**Method:**
+- `subprocess.Popen` starts OpenCode with `--format json`.
+- `for line in proc.stdout` reads each line the moment it is printed.
+- `json.loads` turns each line into a dictionary; relevant events are printed.
+- Tokens and cost are summed from `step_finish` events; time is measured with `time.time()`.
+
+```powershell
+cd C:\Ammu\Projects\s3\laptop-agent
+python spike.py "create a file hi.py that prints hi"
+```
+
+**Result:**
+
+```
+[tool] write -> sandbox\test1\hi.py (completed)
+[agent] Created `hi.py`.
+Session ID : ses_dc888c905ffeJxmOICK4ICV9ya
+Time taken : 15.6 seconds
+Tokens     : 14676
+Cost       : 0.0
+Exit code  : 0
+```
+
+**Conclusion:** the riskiest technical piece (driving an agent from Python and streaming its output) works.
+
+---
+
+## Task 4: Backend relay (`backend/main.py`)
+
+**Goal:** a middleman server so the phone and laptop never connect directly.
+
+**Why WebSockets:** a WebSocket is a connection that stays open, so either side can send at any time (needed for live logs). A normal HTTP request gives one answer per request.
+
+**Why the laptop connects outward:** no router ports need opening, and it works behind home Wi-Fi.
+
+**Setup:**
+
+```powershell
+cd C:\Ammu\Projects\s3\backend
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install fastapi "uvicorn[standard]" websockets
+pip freeze > requirements.txt
+```
+
+**Run:**
+
+```powershell
+uvicorn main:app --reload
+```
+
+**Design:**
+- `rooms` dictionary: one room per laptop (`device_id`) holding the laptop connection and its phone connections.
+- `/ws/laptop/{device_id}`: laptop connects here. Everything it sends is forwarded to all phones in the room. When it connects or disconnects, phones receive `device.status`.
+- `/ws/phone/{device_id}`: phone connects here. It immediately receives the laptop's online/offline status. Everything it sends is forwarded to the laptop; if the laptop is offline the phone gets an `error`.
+- `/health`: returns `{"status": "ok"}`.
+
+**Testing without real clients** (`backend/manual_tests/`): `fake_laptop.py` and `fake_phone.py` pretend to be each side. Three terminals: server, fake laptop, fake phone.
+
+**Result:** the fake phone received `device.status`, `task.status`, `task.event`, `task.finished`, and the fake laptop received `task.start`. Relay confirmed.
+
+**Problems and fixes:**
+
+| Problem | Cause | Fix |
+|---|---|---|
+| `Permission denied ... python.exe` | ran `python -m venv .venv` again while the venv was in use | create the venv once; in new terminals only run `.venv\Scripts\Activate.ps1` |
+| Pylance "Import fastapi could not be resolved" | VS Code used the wrong Python | `Ctrl+Shift+P` > Python: Select Interpreter > choose `backend\.venv` |
+| PowerShell blocks activation script | execution policy | `Set-ExecutionPolicy -Scope Process Bypass` |
+
+---
+
+## Task 5: Real laptop agent (`laptop-agent/agent.py`)
+
+**Goal:** connect the spike (runs OpenCode) to the relay, so a message from the phone side makes OpenCode run on the laptop.
+
+**Setup (separate venv):**
+
+```powershell
+cd C:\Ammu\Projects\s3\laptop-agent
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install websockets
+pip freeze > requirements.txt
+python agent.py
+```
+
+**Behaviour:**
+1. Connects to `ws://localhost:8000/ws/laptop/dev1`.
+2. On `task.start`, looks up the project name in `ALLOWED_PROJECTS`.
+3. Starts OpenCode (`run --format json`) inside that folder using `asyncio.create_subprocess_exec`, so the connection stays responsive while the agent works.
+4. Forwards each tool use and agent message as `task.event`; sums tokens and cost.
+5. Sends `task.finished` with status, session id, seconds, tokens and cost.
+6. If the connection drops, retries every 3 seconds.
+
+**Security rule 1: folder allow-list.** The phone sends a project *name* (`"sandbox"`), never a raw path. The laptop maps names to approved folders. Unknown names are rejected.
+
+```python
+ALLOWED_PROJECTS = {"sandbox": r"C:\sandbox\test1"}
+```
+
+**Test 1: allowed project** (task `t2`, project `sandbox`):
+
+```
+task.status   running
+task.event    tool: write -> sandbox\test1\from_phone.py
+task.event    text: Done.
+task.finished completed | 10.0 s | 16209 tokens | cost 0.0
+```
+
+`from_phone.py` was created on the laptop by a message sent through the relay.
+
+**Test 2: blocked project** (project `windows`):
+
+```
+task.finished failed | error: Project not allowed
+```
+
+The agent never started. Folder restriction confirmed.
+
+**Observation:** during testing the agent printed "Disconnected. Retrying in 3 seconds..." and then reconnected by itself. The cause was uvicorn `--reload` restarting the server after a file was saved. This confirms automatic reconnection works.
+
+---
+
+## Message protocol (current)
+
+| Direction | `type` | Fields |
+|---|---|---|
+| Phone -> Laptop | `task.start` | `task_id`, `project`, `prompt` |
+| Laptop -> Phone | `device.status` (from backend) | `device_id`, `online` |
+| Laptop -> Phone | `task.status` | `task_id`, `status` |
+| Laptop -> Phone | `task.event` | `task_id`, `kind` (`tool` or `text`), `text` |
+| Laptop -> Phone | `task.finished` | `task_id`, `status`, `session_id`, `seconds`, `tokens`, `cost`, `error` |
+| Backend -> Phone | `error` | `message` |
+
+---
+
+## Decisions log
+
+| Decision | Reason |
+|---|---|
+| Support OpenCode only (not many agents) | keeps scope realistic for a solo project; different models still allow agent/model recommendation |
+| Laptop connects outward to the backend | no open ports, works behind home Wi-Fi |
+| Backend hosted online for the final demo | phone can connect from anywhere |
+| Build and test on localhost first, then deploy | easier to debug |
+| Phone sends project names, not paths | prevents the phone from targeting arbitrary folders |
+| Do not use OpenCode `--auto` | would auto-approve dangerous actions; approval gate planned instead |
+| Reference T3 Code source for how agents are driven | saves time; credit it in the report |
+
+## Metrics available for the ML benchmark
+
+Per run we already capture: success/failure (exit code), time in seconds, total tokens, cost, session id. Still to add: model name and task category.
+
+## Commit history
+
+| Commit | Message |
+|---|---|
+| (early) | folders created |
+| (early) | spike works: stream opencode json events |
+| (early) | backend: websocket relay between phone and laptop |
+| `24c1d6c` | laptop agent: run opencode tasks received over websocket |
