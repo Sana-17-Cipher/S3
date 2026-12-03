@@ -3,12 +3,16 @@ import json
 import shutil
 import sys
 import time
+import os
 
 import websockets
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-SERVER_URL = "ws://localhost:8000/ws/laptop/dev1"
+BASE_URL = os.environ.get("SCREENPILOT_URL", "ws://localhost:8000")
+TOKEN = os.environ.get("SCREENPILOT_TOKEN", "")
+SERVER_URL = f"{BASE_URL}/ws/laptop/dev1?token={TOKEN}"
+
 
 # SECURITY: agents may only run inside these folders.
 # The phone sends a project NAME, never a raw path.
@@ -101,8 +105,8 @@ async def main():
                         t = asyncio.create_task(run_task(ws, msg))
                         running_tasks.add(t)
                         t.add_done_callback(running_tasks.discard)
-        except (OSError, websockets.ConnectionClosed):
-            print("Disconnected. Retrying in 3 seconds...")
+        except (OSError, websockets.WebSocketException) as e:
+            print(f"Disconnected ({e}). Retrying in 3 seconds...")
             await asyncio.sleep(3)
 
 

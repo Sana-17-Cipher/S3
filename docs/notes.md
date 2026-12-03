@@ -259,3 +259,18 @@ Per run we already capture: success/failure (exit code), time in seconds, total 
 | (early) | spike works: stream opencode json events |
 | (early) | backend: websocket relay between phone and laptop |
 | `24c1d6c` | laptop agent: run opencode tasks received over websocket |
+
+
+## Task 6: Simple phone web page (`backend/static/index.html`)
+
+Single HTML page served by the backend at `/`. Opens a WebSocket to `/ws/phone/dev1`, shows laptop online/offline badge, sends `task.start`, and prints status, tool and agent events and the final summary. Auto-reconnects every 3 s.
+
+main.py changes: added `Path` and `FileResponse` imports and a `GET /` route returning the page.
+Run: `uvicorn main:app --reload --host 0.0.0.0` (the host option lets a phone on the same Wi-Fi connect).
+
+Results (screenshots saved): "create a file" -> 21.7 s, 8065 tokens; "can u talk" -> 20.5 s, 8024 tokens.
+
+Findings:
+- Each task starts a new OpenCode session, so the agent has no memory of earlier tasks. Continue-session (`-s <session_id>`) planned.
+- The agent can reply with a question; the task is marked "completed". A new state `awaiting_input` is needed.
+- Token use is ~8000 even for trivial prompts (fixed overhead), so benchmarks must compare models on identical tasks.

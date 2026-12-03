@@ -1,8 +1,18 @@
+import os
+import hmac
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pathlib import Path
 from fastapi.responses import FileResponse
 
 app = FastAPI(title="ScreenPilot Backend")
+
+ACCESS_TOKEN = os.environ.get("SCREENPILOT_TOKEN", "")
+
+
+def token_ok(ws: WebSocket) -> bool:
+    given = ws.query_params.get("token", "")
+    return bool(ACCESS_TOKEN) and hmac.compare_digest(given.encode(), ACCESS_TOKEN.encode())
 
 # One "room" per laptop. Each room holds the laptop connection
 # and the phone connections that are watching it.
@@ -40,6 +50,9 @@ def home():
 
 @app.websocket("/ws/laptop/{device_id}")
 async def laptop_socket(ws: WebSocket, device_id: str):
+    if not token_ok(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     room = get_room(device_id)
     room["laptop"] = ws
@@ -58,6 +71,9 @@ async def laptop_socket(ws: WebSocket, device_id: str):
 
 @app.websocket("/ws/phone/{device_id}")
 async def phone_socket(ws: WebSocket, device_id: str):
+    if not token_ok(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     room = get_room(device_id)
     room["phones"].add(ws)
