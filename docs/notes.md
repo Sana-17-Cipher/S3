@@ -274,3 +274,19 @@ Findings:
 - Each task starts a new OpenCode session, so the agent has no memory of earlier tasks. Continue-session (`-s <session_id>`) planned.
 - The agent can reply with a question; the task is marked "completed". A new state `awaiting_input` is needed.
 - Token use is ~8000 even for trivial prompts (fixed overhead), so benchmarks must compare models on identical tasks.
+
+## Task 7a: Shared access token (security before going online)
+
+Problem: once hosted online, anyone who finds the server address could connect as a phone and send prompts to the laptop.
+
+Fix: both WebSocket endpoints now require `?token=...`, compared with `hmac.compare_digest` against the `SCREENPILOT_TOKEN` environment variable. If the variable is unset, everyone is rejected. Connections without a valid token are closed before being accepted (HTTP 403).
+- backend/main.py: `ACCESS_TOKEN`, `token_ok()`, check at the start of `laptop_socket` and `phone_socket`
+- laptop-agent/agent.py: reads `SCREENPILOT_URL` and `SCREENPILOT_TOKEN` from the environment; catches all `WebSocketException` so it keeps retrying
+- web page: asks for the token once (stored in browser localStorage); clears it if rejected
+- Token generated with: `python -c "import secrets; print(secrets.token_hex(16))"`. Never committed to Git.
+
+Tests (screenshots saved):
+- Agent with wrong/missing token: "server rejected WebSocket connection: HTTP 403", retries every 3 s without crashing.
+- Page with correct token: laptop online; "2+2" -> 4 in 12.2 s, 8016 tokens.
+
+Note: a shared token is a temporary measure. Phase 2 replaces it with real login (Supabase) and device pairing codes.
