@@ -290,3 +290,28 @@ Tests (screenshots saved):
 - Page with correct token: laptop online; "2+2" -> 4 in 12.2 s, 8016 tokens.
 
 Note: a shared token is a temporary measure. Phase 2 replaces it with real login (Supabase) and device pairing codes.
+
+## Task 7b: Deployed backend to Render (free tier)
+
+URL: https://screenpilot-backend.onrender.com (deployed from GitHub commit 1db66ff, branch main)
+
+Settings:
+- Service type: Web Service, Language Python 3, Instance: Free
+- Root Directory: `backend`
+- Build: `pip install -r requirements.txt`
+- Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- Environment variables: `SCREENPILOT_TOKEN` (secret, set only in the dashboard), `PYTHON_VERSION=3.10.11`
+
+Result: deploy succeeded in 44 s. `/health` returns {"status":"ok"}; `/` serves the phone page (laptop shown offline until the agent connects). Screenshots saved.
+
+Limitation: free instances spin down when idle and can delay the first request by 50 s or more (shown in the Render dashboard).
+Auto-deploy: pushing to `main` redeploys the service.
+
+## Task 7c: End-to-end test over the internet
+
+Agent started with `SCREENPILOT_URL=wss://screenpilot-backend.onrender.com` and the token in the environment. Browser on the laptop and a phone both loaded the hosted page, showed "Laptop online", and ran tasks.
+- Laptop browser: "create a file online_test.py that prints online" -> 11.7 s, 16221 tokens.
+- Phone: "Create a word doc saying hello" -> 32.6 s, 24916 tokens; hello.docx created in the sandbox folder.
+
+Finding: the agent ran a PowerShell command through its bash tool, so it is NOT limited to the project folder. Needs the approval gate (Phase 3).
+Still to test: behaviour after the free server sleeps (20-minute idle test).
