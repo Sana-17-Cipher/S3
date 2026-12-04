@@ -14,11 +14,27 @@
   button { background: #3b6cff; border: none; font-weight: 600; }
   button:disabled { opacity: 0.5; }
   #log { margin-top: 12px; background: #000; border-radius: 8px; padding: 10px; min-height: 120px; font-family: monospace; font-size: 13px; white-space: pre-wrap; }
+  #login { display: none; text-align: center; margin-top: 60px; }
+  #login p { color: #aaa; }
+  #loginMsg { color: #ff7b7b; font-size: 14px; min-height: 18px; }
+  #who { font-size: 13px; color: #aaa; margin-left: 8px; }
+  #signout { width: auto; padding: 4px 10px; font-size: 13px; background: #333; margin-top: 0; margin-left: 8px; }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
+
 <body>
+  <div id="login">
+    <h1>ScreenPilot</h1>
+    <p>Control your laptop's AI coding agent from anywhere.</p>
+    <button onclick="signInGoogle()">Sign in with Google</button>
+    <p id="loginMsg"></p>
+  </div>
+
+  <div id="app" style="display:none">
   <h1>ScreenPilot</h1>
-  <span id="badge" class="off">Laptop offline</span>
+    <span id="badge" class="off">Laptop offline</span>
+  <span id="who"></span><button id="signout" onclick="signOut()">Sign out</button>
 
   <select id="project">
     <option value="sandbox">sandbox</option>
@@ -26,7 +42,8 @@
   <textarea id="prompt" rows="3" placeholder="What should the agent do?"></textarea>
   <button id="send" onclick="sendTask()">Send task</button>
 
-  <div id="log"></div>
+    <div id="log"></div>
+  </div>
 
 <script>
   const DEVICE_ID = "dev1";
@@ -103,7 +120,34 @@
     $("send").disabled = true;
   }
 
-  connect();
+    const SUPABASE_URL = "https://nyjcbemcnldjstdwhgbw.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_Yx0RYn4ke1tnRE-2YHGzDw_i7yrtkKv";
+  const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  function showApp(session) {
+    if (session) {
+      $("login").style.display = "none";
+      $("app").style.display = "block";
+      $("who").textContent = session.user.email;
+      if (!ws) connect();
+    } else {
+      $("login").style.display = "block";
+      $("app").style.display = "none";
+      if (ws) { ws.onclose = null; ws.close(); ws = null; }
+    }
+  }
+
+  async function signInGoogle() {
+    const { error } = await sb.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: location.origin + "/" }
+    });
+    if (error) $("loginMsg").textContent = error.message;
+  }
+
+  async function signOut() { await sb.auth.signOut(); }
+
+  sb.auth.onAuthStateChange(function (event, session) { showApp(session); });
 </script>
 </body>
 </html>
