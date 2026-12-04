@@ -315,3 +315,103 @@ Agent started with `SCREENPILOT_URL=wss://screenpilot-backend.onrender.com` and 
 
 Finding: the agent ran a PowerShell command through its bash tool, so it is NOT limited to the project folder. Needs the approval gate (Phase 3).
 Still to test: behaviour after the free server sleeps (20-minute idle test).
+
+## Task 2a: Supabase project and tables (Phase 2)
+
+**Goal:** a real database and login system to replace the temporary shared token.
+
+**Setup:** created a Supabase project `screenpilot` (Free plan, region South Asia / Mumbai) from supabase.com, signed in with GitHub. Database password saved outside the repo.
+
+**Tables** (created in SQL Editor):
+
+| Table | Purpose | Key columns |
+|---|---|---|
+| `devices` | one row per laptop | `id` (uuid), `user_id`, `name`, `last_seen_at` |
+| `tasks` | one row per task from the phone; also ML benchmark data | `id` (text, same as phone `task_id`), `user_id`, `device_id`, `project`, `prompt`, `status`, `session_id`, `seconds`, `tokens`, `cost`, `error`, `finished_at` |
+| `task_events` | live log lines of a task | `id`, `task_id`, `kind` (tool/text), `text` |
+
+**Security:** Row Level Security (RLS) enabled on all three tables. With no policies yet, the `anon` key can read nothing. Per-user policies are added in Task 2c.
+
+**Keys:** Project URL and `anon` key are for the web page; the `service_role` key bypasses RLS and is for the backend only. None are committed to Git.
+
+**Design choices:**
+- `tasks.id` is text so it matches the existing `task_id` in the message protocol (no protocol change).
+- `user_id` references `auth.users` (Supabase's login table), so deleting a user deletes their data.
+- Pairing-code columns and the `awaiting_input` status will be added when those tasks are reached.
+
+**Risks noted:** free projects pause after 1 week of inactivity (open the dashboard weekly, wake before demos); a leaked `service_role` key gives full database access.
+
+## Task 2a: Supabase project and tables (Phase 2)
+
+**Goal:** a real database and login system to replace the temporary shared token.
+
+**Setup:** created a Supabase project `screenpilot` (Free plan, region South Asia / Mumbai) from supabase.com, signed in with GitHub. Database password saved outside the repo.
+
+**Tables** (created in SQL Editor):
+
+| Table | Purpose | Key columns |
+|---|---|---|
+| `devices` | one row per laptop | `id` (uuid), `user_id`, `name`, `last_seen_at` |
+| `tasks` | one row per task from the phone; also ML benchmark data | `id` (text, same as phone `task_id`), `user_id`, `device_id`, `project`, `prompt`, `status`, `session_id`, `seconds`, `tokens`, `cost`, `error`, `finished_at` |
+| `task_events` | live log lines of a task | `id`, `task_id`, `kind` (tool/text), `text` |
+
+**Verification:** Table Editor shows all three tables (screenshot saved). Row Level Security (RLS) is enabled on all three; with no policies yet, the publishable key can read nothing. Per-user policies are added in Task 2c.
+
+**Keys:** the dashboard uses the new key system. The Project URL and publishable key (`sb_publishable_...`) are for the web page. The secret key (`sb_secret_...`) bypasses RLS and is for the backend only. None are committed to Git. Legacy anon/service_role keys retire in early 2027, so the new keys are used from the start.
+
+**Design choices:**
+- `tasks.id` is text so it matches the existing `task_id` in the message protocol (no protocol change).
+- `user_id` references `auth.users` (Supabase's login table), so deleting a user deletes their data.
+- Pairing-code columns and the `awaiting_input` status will be added when those tasks are reached.
+
+**Risks noted:** free projects pause after 1 week of inactivity (open the dashboard weekly, wake before demos); a leaked secret key gives full database access.
+
+**Problems and fixes:** none.
+
+## Task 2b: Login with Google (Phase 2)
+
+**Goal:** replace "anyone with the shared token" with real user identity.
+
+**Decision:** Google sign-in first (Google verifies the email, so no fake accounts and no email sender to set up). Email + password with OTP verification is parked for later.
+
+**Setup:**
+- Supabase: Authentication > URL Configuration. Site URL set to the Render address; Redirect URLs added for `http://localhost:8000/**`, `http://127.0.0.1:8000/**` and the Render address.
+- Google Cloud: project `screenpilot`, OAuth consent screen (External, Testing mode, my Google accounts added as Test users), OAuth client (Web application) whose redirect URI is the Supabase callback URL.
+- Supabase: Authentication > Sign In / Providers > Google enabled with the Client ID and secret (kept outside the repo).
+- `backend/static/index.html`: loads supabase-js, shows a login card, and opens the WebSocket only after sign-in. Uses the publishable key (safe in the browser). Variable named `sb` because the library already defines a global `supabase`.
+
+**Results:** login card shown when logged out; Google sign-in works; user row appears in Authentication > Users (screenshots saved); email and Sign out button shown on both localhost and the Render URL.
+
+**Problems and fixes:**
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Render still showed the old page after `git push` | Render had not auto-deployed the new commit (still on `1db66ff`) | Manual Deploy > Deploy latest commit; checked Settings > Auto-Deploy |
+
+**Limitations noted:**
+- Login only controls who sees the page; the backend still trusted the shared token (fixed in 2c).
+- Google app is in Testing mode: only listed test users can sign in. Publish the app before the demo if other people need access.
+- Google blocks sign-in inside in-app browsers (WhatsApp, Instagram); open the link in Chrome or Safari.
+
+## Task 2c: Backend verifies login (Phase 2)
+
+**Goal:** the phone side is accepted only with a valid Google login, not the shared token.
+
+**Design:**
+- Page sends its Supabase access token (a JWT) as the first WebSocket message `{"type":"auth","jwt":...}`, not in the URL, because Render logs URLs.
+- Backend `jwt_allowed()` calls Supabase `GET /auth/v1/user` with the publishable key and the user's token, then requires a confirmed email that is in `ALLOWED_EMAILS` (temporary allow-list until pairing codes).
+- First message must arrive within 10 s; otherwise the connection is closed with code 1008. The page treats 1008 as "rejected" and does not retry.
+- The laptop agent still uses the shared token (changed in 2d).
+
+**Environment variables (Render + local):** `SUPABASE_URL`, `SUPABASE_KEY` (publishable key), `ALLOWED_EMAILS` (comma-separated). New dependency: `httpx`.
+
+**Results:** (add screenshots) logged-in user connects and runs a task; account not on the allow-list is rejected.
+
+**Problems and fixes:**
+
+| Problem | Cause | Fix |
+|---|---|---|
+| `SUPABASE_URL` set to the dashboard address | copied the browser address bar | use `https://<project-ref>.supabase.co` |
+| Shared token visible in Render logs | token was in the WebSocket URL | phone no longer uses it; laptop still does until 2d; rotate before the demo |
+
+**Limitations:** login is checked only when the connection opens; the allow-list is a stopgap; the shared token remains for the laptop until pairing codes.
