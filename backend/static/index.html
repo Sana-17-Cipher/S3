@@ -63,22 +63,26 @@
     b.className = online ? "on" : "off";
   }
 
-    function connect() {
-    let token = localStorage.getItem("sp_token");
-    if (!token) {
-      token = prompt("Enter access token");
-      if (token) localStorage.setItem("sp_token", token);
-    }
-    const scheme = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(scheme + "://" + location.host + "/ws/phone/" + DEVICE_ID + "?token=" + encodeURIComponent(token || ""));
-    let opened = false;
-    ws.onopen = function () { opened = true; log("[connected to server]"); };
-    ws.onclose = function () {
-      if (!opened) {
-        localStorage.removeItem("sp_token");
-        log("[rejected: wrong token. Refresh the page to try again]");
+    let connecting = false;
+  async function connect() {
+    if (connecting) return;
+    connecting = true;
+    const { data } = await sb.auth.getSession();
+    connecting = false;
+    if (!data.session) return;
+    const jwt = data.session.access_token;
+      const scheme = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(scheme + "://" + location.host + "/ws/phone/" + DEVICE_ID);
+    ws.onopen = function () {
+      ws.send(JSON.stringify({ type: "auth", jwt: jwt }));
+      log("[connected to server]");
+    };
+    ws.onclose = function (e) {
+      if (e.code === 1008) {
+        log("[login rejected: this Google account is not allowed]");
         return;
       }
+
       setBadge(false);
       $("send").disabled = false;
       log("[disconnected, retrying...]");

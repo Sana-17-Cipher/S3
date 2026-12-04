@@ -1,5 +1,8 @@
+import asyncio
 import os
 import hmac
+
+import httpx
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pathlib import Path
@@ -13,6 +16,34 @@ ACCESS_TOKEN = os.environ.get("SCREENPILOT_TOKEN", "")
 def token_ok(ws: WebSocket) -> bool:
     given = ws.query_params.get("token", "")
     return bool(ACCESS_TOKEN) and hmac.compare_digest(given.encode(), ACCESS_TOKEN.encode())
+
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+ALLOWED_EMAILS = {
+    e.strip().lower()
+    for e in os.environ.get("ALLOWED_EMAILS", "").split(",")
+    if e.strip()
+}
+
+
+async def jwt_allowed(jwt: str) -> bool:
+    """Ask Supabase who this login belongs to; allow only listed, verified emails."""
+    if not (SUPABASE_URL and SUPABASE_KEY and jwt):
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get(
+                f"{SUPABASE_URL}/auth/v1/user",
+                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {jwt}"},
+            )
+    except httpx.HTTPError:
+        return False
+    if r.status_code != 200:
+        return False
+    user = r.json()
+    email = (user.get("email") or "").lower()
+    return bool(user.get("email_confirmed_at")) and email in ALLOWED_EMAILS
+
 
 # One "room" per laptop. Each room holds the laptop connection
 # and the phone connections that are watching it.
@@ -71,10 +102,16 @@ async def laptop_socket(ws: WebSocket, device_id: str):
 
 @app.websocket("/ws/phone/{device_id}")
 async def phone_socket(ws: WebSocket, device_id: str):
-    if not token_ok(ws):
+    await ws.accept()
+    # The first message must be the Google login: {"type": "auth", "jwt": "..."}
+    try:
+        first = await asyncio.wait_for(ws.receive_json(), timeout=10)
+    except Exception:
         await ws.close(code=1008)
         return
-    await ws.accept()
+    if first.get("type") != "auth" or not await jwt_allowed(first.get("jwt", "")):
+        await ws.close(code=1008)
+        return
     room = get_room(device_id)
     room["phones"].add(ws)
     # Tell the phone straight away whether the laptop is online
