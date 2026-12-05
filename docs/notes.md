@@ -415,3 +415,34 @@ Still to test: behaviour after the free server sleeps (20-minute idle test).
 | Shared token visible in Render logs | token was in the WebSocket URL | phone no longer uses it; laptop still does until 2d; rotate before the demo |
 
 **Limitations:** login is checked only when the connection opens; the allow-list is a stopgap; the shared token remains for the laptop until pairing codes.
+
+## Task 2d Step 2: Pairing endpoints (Phase 2)
+
+**Goal:** let a laptop obtain its own identity (device_id + secret) instead of the shared token.
+
+**Design:**
+- `POST /api/pair/start` (JWT in Authorization header, allow-listed user only) returns a 6-digit code, valid 10 minutes, held in memory, one active code per user.
+- `POST /api/pair/claim` (no login; the code is the proof) consumes the code, inserts a `devices` row via the Supabase REST API using the secret key, and returns `device_id` and a random secret once.
+- Only the SHA-256 hash of the secret is stored. The secret is 256-bit random, so a fast hash is sufficient (no need for bcrypt as with passwords).
+- Brute-force protection: codes are single use; after 10 wrong codes in 60 s, all claims get HTTP 429 for the rest of the window.
+
+**Environment variable:** `SUPABASE_SECRET_KEY` (Render + local only, never Git).
+
+**Results:** (add screenshots: code returned, claim returned device_id, new row in devices, second claim rejected)
+
+**Limitations:** codes lost on server restart; global (not per-IP) lockout; laptop WebSocket still uses the shared token until Step 3.
+
+## Task 2d Step 3: Laptop logs in with its device secret (Phase 2)
+
+**Goal:** laptop identifies itself with its own device_id + secret, not the shared token.
+
+**Design:**
+- `python agent.py pair` asks for the 6-digit code, calls `POST /api/pair/claim`, and saves `device_id` + `secret` in `~/.screenpilot/device.json` (outside the repo, so it cannot be committed).
+- On start, the agent connects to `/ws/laptop/{device_id}` and sends `{"type":"auth","secret":...}` as the first message (not in the URL, because Render logs URLs).
+- Backend `device_secret_ok()` checks the device_id is a valid UUID, reads `secret_hash` from the `devices` table with the secret key, hashes the given secret with SHA-256 and compares with `hmac.compare_digest`. On success it replies `auth.ok`; otherwise it closes with code 1008.
+- The agent stops retrying on 1008 and asks the user to pair again.
+- The shared token still works as a legacy path until Step 5.
+
+**Results:** (add screenshots: pairing, auth.ok, wrong-secret rejection)
+
+**Limitations:** secret stored as plain text in the user's home folder; no ownership check for phones yet; auth checked only at connect time.

@@ -4,15 +4,16 @@ import shutil
 import sys
 import time
 import os
-
+from pathlib import Path
+import httpx
 import websockets
 
 sys.stdout.reconfigure(encoding="utf-8")
 
 BASE_URL = os.environ.get("SCREENPILOT_URL", "ws://localhost:8000")
-TOKEN = os.environ.get("SCREENPILOT_TOKEN", "")
-SERVER_URL = f"{BASE_URL}/ws/laptop/dev1?token={TOKEN}"
-
+TOKEN = os.environ.get("SCREENPILOT_TOKEN", "")  # legacy, removed in Step 5
+HTTP_URL = BASE_URL.replace("ws", "http", 1)  # ws -> http, wss -> https
+DEVICE_FILE = Path.home() / ".screenpilot" / "device.json"
 
 # SECURITY: agents may only run inside these folders.
 # The phone sends a project NAME, never a raw path.
@@ -91,12 +92,41 @@ async def run_task(ws, msg):
         "tokens": tokens,
         "cost": cost,
     })
+def load_device():
+    try:
+        return json.loads(DEVICE_FILE.read_text())
+    except (OSError, ValueError):
+        return None
 
 
+def pair():
+    """One-time pairing: trade the 6-digit code from the web page for device_id + secret."""
+    code = input("Pairing code: ").strip()
+    name = input("Name for this laptop [My laptop]: ").strip() or "My laptop"
+    r = httpx.post(f"{HTTP_URL}/api/pair/claim",
+                   json={"code": code, "name": name}, timeout=60)  # 60 s: free server may be asleep
+    if r.status_code != 200:
+        print("Pairing failed:", r.json().get("detail", r.status_code))
+        sys.exit(1)
+    DEVICE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    DEVICE_FILE.write_text(json.dumps(r.json()))
+    print("Paired. Now run: python agent.py")
 async def main():
+    device = load_device()
+    if device:
+        server_url = f"{BASE_URL}/ws/laptop/{device['device_id']}"
+        auth = json.dumps({"type": "auth", "secret": device["secret"]})
+    elif TOKEN:
+        server_url = f"{BASE_URL}/ws/laptop/dev1?token={TOKEN}"  # legacy
+        auth = None
+    else:
+        print("This laptop is not paired. Run: python agent.py pair")
+        return
     while True:  # reconnect forever if the connection drops
         try:
-            async with websockets.connect(SERVER_URL) as ws:
+            async with websockets.connect(server_url) as ws:
+                if auth:
+                    await ws.send(auth)
                 print("Connected to backend. Waiting for tasks...")
                 async for raw in ws:
                     msg = json.loads(raw)
@@ -105,9 +135,19 @@ async def main():
                         t = asyncio.create_task(run_task(ws, msg))
                         running_tasks.add(t)
                         t.add_done_callback(running_tasks.discard)
+        except websockets.ConnectionClosed as e:
+            code = getattr(getattr(e, "rcvd", None), "code", None)
+            if code == 1008:
+                print("Server rejected this laptop. Pair again: python agent.py pair")
+                return
+            print(f"Disconnected ({e}). Retrying in 3 seconds...")
+            await asyncio.sleep(3)
         except (OSError, websockets.WebSocketException) as e:
             print(f"Disconnected ({e}). Retrying in 3 seconds...")
             await asyncio.sleep(3)
 
-
-asyncio.run(main())
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "pair":
+        pair()
+    else:
+        asyncio.run(main())
